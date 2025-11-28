@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Geometry Dash + Level Editor</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="topbar">
+    <button id="playModeBtn">Play Mode</button>
+    <button id="editModeBtn">Edit Mode</button>
+    <select id="difficulty">
+        <option value="0.8">Easy</option>
+        <option value="1.0" selected>Normal</option>
+        <option value="1.25">Hard</option>
+        <option value="1.5">Insane</option>
+    </select>
+
+    <button id="saveLevelBtn">Save Level</button>
+    <input type="file" id="loadLevelInput" style="display:none;">
+    <button id="loadLevelBtn">Load Level</button>
+</div>
+
+<div id="editorTools">
+    <button class="toolBtn" id="addRectBtn">Rectangle</button>
+    <button class="toolBtn" id="addTriBtn">Triangle</button>
+    <button class="toolBtn" id="duplicateBtn">Duplicate</button>
+    <button class="toolBtn" id="deleteBtn">Delete</button>
+    <button class="toolBtn" id="snapBtn">Snap: Off</button>
+    <button class="toolBtn" id="zoomInBtn">Zoom +</button>
+    <button class="toolBtn" id="zoomOutBtn">Zoom -</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="scoreDisplay">0</div>
+
+<script src="game.js"></script>
+</body>
+</html>
+html, body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #111;
+    font-family: Arial, sans-serif;
+    user-select: none;
+}
+
+#topbar {
+    width: 100%;
+    padding: 8px;
+    background: #222;
+    display: flex;
+    gap: 8px;
+    position: absolute;
+    top: 0;
+    z-index: 20;
+}
+
+#editorTools {
+    position: absolute;
+    left: 10px;
+    top: 60px;
+    z-index: 20;
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.toolBtn {
+    padding: 6px 10px;
+    background: #333;
+    color: white;
+    border: 1px solid #555;
+}
+
+#gameCanvas {
+    position: absolute;
+    left: 0;
+    top: 0;
+}
+
+#scoreDisplay {
+    position: absolute;
+    top: 8px;
+    right: 16px;
+    font-size: 28px;
+    color: #fff;
+    z-index: 10;
+}
+
+/* Editor selection box */
+.selectionBox {
+    border: 2px dashed #4af;
+    position: absolute;
+    pointer-events: none;
+}
+//-------------------------------------------------------------
+// INITIAL SETUP
+//-------------------------------------------------------------
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+let W = canvas.width = window.innerWidth;
+let H = canvas.height = window.innerHeight;
+
+window.onresize = () => {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+};
+
+//-------------------------------------------------------------
+// STATE
+//-------------------------------------------------------------
+let mode = "play"; // "play" or "edit"
+let zoom = 1;
+let snap = false;
+
+let difficultyMultiplier = 1.0;
+
+let player = {
+    x: 100,
+    y: 0,
+    size: 40,
+    vy: 0,
+    gravity: 0.7,
+    jumpForce: -15,
+    grounded: false
+};
+
+let obstacles = [];
+let selectedObstacle = null;
+
+let particles = [];
+let speed = 6;
+let score = 0;
+
+//-------------------------------------------------------------
+// RETRO SOUND ENGINE (8-bit style)
+//-------------------------------------------------------------
+const audio = new (window.AudioContext || window.webkitAudioContext)();
+
+function beep(freq, duration = 0.1) {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+
+    osc.type = "square";
+    osc.frequency.value = freq;
+
+    osc.connect(gain);
+    gain.connect(audio.destination);
+
+    gain.gain.setValueAtTime(0.2, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + duration);
+
+    osc.start();
+    osc.stop(audio.currentTime + duration);
+}
+
+function sndJump() { beep(500, 0.08); }
+function sndHit() { beep(120, 0.15); }
+function sndScore() { beep(800, 0.05); }
+
+//-------------------------------------------------------------
+// PARALLAX BACKGROUND (P3 waves)
+//-------------------------------------------------------------
+let waveOffset = 0;
+function drawParallax() {
+    waveOffset += 0.5;
+
+    for (let i = 0; i < 3; i++) {
+        let hue = (waveOffset + i * 80) % 360;
+        ctx.fillStyle = `hsl(${hue}, 60%, ${20 + i * 10}%)`;
+        ctx.beginPath();
+        ctx.moveTo(0, H - 150 - i * 40);
+        for (let x = 0; x < W; x += 10) {
+            let y = H - 150 - i * 40 - Math.sin((x + waveOffset*3) / 80) * 20;
+            ctx.lineTo(x, y);
+        }
+        ctx.lineTo(W, H);
+        ctx.lineTo(0, H);
+        ctx.closePath();
+        ctx.fill();
+    }
+}
+
+//-------------------------------------------------------------
+// PARTICLES
+//-------------------------------------------------------------
+function spawnParticles(x, y, color="#4af") {
+    for (let i = 0; i < 10; i++) {
+        particles.push({
+            x, y,
+            vx: (Math.random() - 0.5) * 5,
+            vy: (Math.random() - 0.5) * 5,
+            life: 20,
+            color
+        });
+    }
+}
+
+function updateParticles() {
+    particles = particles.filter(p => p.life-- > 0);
+    particles.forEach(p => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.3;
+    });
+}
+
+function drawParticles() {
+    particles.forEach(p => {
+        ctx.globalAlpha = p.life / 20;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, 4, 4);
+        ctx.globalAlpha = 1;
+    });
+}
+
+//-------------------------------------------------------------
+// OBSTACLE STRUCTURE
+//-------------------------------------------------------------
+function createObstacle(type, x, y, w, h) {
+    return { id: Math.random(), type, x, y, w, h };
+}
+
+//-------------------------------------------------------------
+// EDITOR MODE HANDLING
+//-------------------------------------------------------------
+const editorTools = document.getElementById("editorTools");
+
+document.getElementById("playModeBtn").onclick = () => {
+    mode = "play";
+    editorTools.style.display = "none";
+};
+document.getElementById("editModeBtn").onclick = () => {
+    mode = "edit";
+    editorTools.style.display = "flex";
+};
+
+document.getElementById("difficulty").onchange = e => {
+    difficultyMultiplier = parseFloat(e.target.value);
+};
+
+document.getElementById("addRectBtn").onclick = () => {
+    obstacles.push(createObstacle("rect", 300, H-200, 60, 100));
+};
+document.getElementById("addTriBtn").onclick = () => {
+    obstacles.push(createObstacle("tri", 300, H-200, 70, 120));
+};
+
+document.getElementById("duplicateBtn").onclick = () => {
+    if (!selectedObstacle) return;
+    let o = selectedObstacle;
+    obstacles.push(createObstacle(o.type, o.x+20, o.y, o.w, o.h));
+};
+
+document.getElementById("deleteBtn").onclick = () => {
+    if (!selectedObstacle) return;
+    obstacles = obstacles.filter(o => o !== selectedObstacle);
+    selectedObstacle = null;
+};
+
+document.getElementById("snapBtn").onclick = () => {
+    snap = !snap;
+    document.getElementById("snapBtn").innerText = `Snap: ${snap?"On":"Off"}`;
+};
+
+document.getElementById("zoomInBtn").onclick = () => { zoom *= 1.1; };
+document.getElementById("zoomOutBtn").onclick = () => { zoom /= 1.1; };
+
+//-------------------------------------------------------------
+// SAVE / LOAD LEVEL
+//-------------------------------------------------------------
+document.getElementById("saveLevelBtn").onclick = () => {
+    const data = JSON.stringify(obstacles, null, 2);
+    const blob = new Blob([data], {type:"application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "level.json";
+    a.click();
+};
+
+document.getElementById("loadLevelBtn").onclick = () =>
+    document.getElementById("loadLevelInput").click();
+
+document.getElementById("loadLevelInput").onchange = e => {
+    let file = e.target.files[0];
+    let reader = new FileReader();
+    reader.onload = () => {
+        obstacles = JSON.parse(reader.result);
+    };
+    reader.readAsText(file);
+};
+
+//-------------------------------------------------------------
+// EDITOR INTERACTION (drag + resize)
+//-------------------------------------------------------------
+let dragOffsetX = 0;
+let dragOffsetY = 0;
+let dragging = false;
+let resizing = false;
+let resizeHandleSize = 12;
+
+canvas.addEventListener("mousedown", (e) => {
+    if (mode !== "edit") return;
+
+    let mx = e.clientX;
+    let my = e.clientY;
+
+    selectedObstacle = null;
+
+    // check for selecting an obstacle
+    for (let o of obstacles) {
+        if (mx >= o.x && mx <= o.x+o.w && my >= o.y && my <= o.y+o.h) {
+            selectedObstacle = o;
+
+            // check resize corner
+            if (mx > o.x+o.w-resizeHandleSize && my > o.y+o.h-resizeHandleSize) {
+                resizing = true;
+            } else {
+                dragging = true;
+                dragOffsetX = mx - o.x;
+                dragOffsetY = my - o.y;
+            }
+            break;
+        }
+    }
+});
+
+canvas.addEventListener("mousemove", (e) => {
+    if (mode !== "edit") return;
+    if (!selectedObstacle) return;
+
+    let mx = e.clientX;
+    let my = e.clientY;
+
+    if (dragging) {
+        selectedObstacle.x = mx - dragOffsetX;
+        selectedObstacle.y = my - dragOffsetY;
+
+        if (snap) {
+            selectedObstacle.x = Math.round(selectedObstacle.x / 20) * 20;
+            selectedObstacle.y = Math.round(selectedObstacle.y / 20) * 20;
+        }
+    }
+
+    if (resizing) {
+        selectedObstacle.w = mx - selectedObstacle.x;
+        selectedObstacle.h = my - selectedObstacle.y;
+
+        if (selectedObstacle.w < 20) selectedObstacle.w = 20;
+        if (selectedObstacle.h < 20) selectedObstacle.h = 20;
+    }
+});
+
+canvas.addEventListener("mouseup", () => {
+    dragging = false;
+    resizing = false;
+});
+
+//-------------------------------------------------------------
+// GAME PHYSICS
+//-------------------------------------------------------------
+function resetGame() {
+    player.y = H - 140 - player.size;
+    player.vy = 0;
+    player.grounded = false;
+    speed = 6 * difficultyMultiplier;
+    score = 0;
+}
+
+resetGame();
+
+function jump() {
+    if (player.grounded) {
+        player.vy = player.jumpForce;
+        player.grounded = false;
+        spawnParticles(player.x + player.size/2, player.y + player.size, "#4af");
+        sndJump();
+    }
+}
+
+window.addEventListener("keydown", e => { if (e.code === "Space") jump(); });
+window.addEventListener("mousedown", () => jump());
+window.addEventListener("touchstart", () => jump());
+
+//-------------------------------------------------------------
+// COLLISION
+//-------------------------------------------------------------
+function collideRect(o) {
+    return (
+        player.x < o.x+o.w &&
+        player.x+player.size > o.x &&
+        player.y < o.y+o.h &&
+        player.y+player.size > o.y
+    );
+}
+
+function collideTri(o) {
+    // approx by bounding box (simple)
+    return collideRect(o);
+}
+
+//-------------------------------------------------------------
+// DRAWING OBSTACLES
+//-------------------------------------------------------------
+function drawObstacle(o) {
+    ctx.fillStyle = o === selectedObstacle ? "#6cf" : "#e33";
+    if (o.type === "rect") {
+        ctx.fillRect(o.x, o.y, o.w, o.h);
+    } else {
+        ctx.beginPath();
+        ctx.moveTo(o.x, o.y + o.h);
+        ctx.lineTo(o.x + o.w/2, o.y);
+        ctx.lineTo(o.x + o.w, o.y + o.h);
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    // resize handle
+    if (mode === "edit" && o === selectedObstacle) {
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(o.x + o.w - resizeHandleSize, o.y + o.h - resizeHandleSize, resizeHandleSize, resizeHandleSize);
+    }
+}
+
+//-------------------------------------------------------------
+// MAIN LOOP
+//-------------------------------------------------------------
+function loop() {
+    ctx.clearRect(0, 0, W, H);
+
+    drawParallax();
+
+    //---------------------------------------------------------
+    // EDITOR MODE
+    //---------------------------------------------------------
+    if (mode === "edit") {
+        obstacles.forEach(drawObstacle);
+        requestAnimationFrame(loop);
+        return;
+    }
+
+    //---------------------------------------------------------
+    // PLAY MODE
+    //---------------------------------------------------------
+    // update player
+    player.vy += player.gravity;
+    player.y += player.vy;
+
+    let groundY = H - 140;
+    if (player.y + player.size >= groundY) {
+        player.y = groundY - player.size;
+        player.vy = 0;
+        player.grounded = true;
+    }
+
+    // move obstacles left
+    obstacles.forEach(o => o.x -= speed);
+
+    // collisions
+    for (let o of obstacles) {
+        let hit = (o.type === "rect") ? collideRect(o) : collideTri(o);
+        if (hit) {
+            sndHit();
+            spawnParticles(player.x, player.y, "#f33");
+            resetGame();
+        }
+    }
+
+    // score
+    score += 0.1 * difficultyMultiplier;
+    if (Math.floor(score) % 100 === 0) sndScore();
+    document.getElementById("scoreDisplay").innerText = Math.floor(score);
+
+    // draw obstacles
+    obstacles.forEach(drawObstacle);
+
+    // draw player
+    ctx.fillStyle = "#4af";
+    ctx.fillRect(player.x, player.y, player.size, player.size);
+
+    updateParticles();
+    drawParticles();
+
+    requestAnimationFrame(loop);
+}
+
+loop();
